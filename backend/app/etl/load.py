@@ -39,13 +39,14 @@ class Loader:
         """
         try:
             rows_loaded = len(df)
-            df.to_sql(
-                table_name,
-                self.engine,
-                if_exists=if_exists,
-                index=index,
-                method="multi",
-            )
+            with self.engine.begin() as conn:
+                df.to_sql(
+                    table_name,
+                    conn,
+                    if_exists=if_exists,
+                    index=index,
+                    method="multi",
+                )
             print(f"Loaded {rows_loaded} rows into {table_name}")
             return rows_loaded
         except Exception as e:
@@ -60,9 +61,8 @@ class Loader:
             table_name: Table name to truncate
         """
         try:
-            with self.engine.connect() as conn:
+            with self.engine.begin() as conn:
                 conn.execute(text(f"TRUNCATE TABLE {table_name} " "RESTART IDENTITY CASCADE;"))
-                conn.commit()
                 print(f"Truncated table {table_name}")
         except Exception as e:
             print(f"Error truncating table {table_name}: {e}")

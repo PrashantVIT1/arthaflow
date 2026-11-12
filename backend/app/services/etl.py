@@ -2,6 +2,7 @@
 
 import os
 import time
+import sqlalchemy
 from datetime import datetime
 from typing import List
 
@@ -303,6 +304,7 @@ class ETLService:
                         "replace",
                     )  # Use replace mode for sample
 
+
                     # Step 4: Commit after import
                     self._add_log(
                         "info",
@@ -588,10 +590,9 @@ class ETLService:
     def _clear_tables(self, engine) -> None:
         """Clear all data tables."""
         tables = ["orders", "products", "customers"]
-        with engine.connect() as conn:
+        with engine.begin() as conn:
             for table in tables:
                 conn.execute(text(f"DELETE FROM {table}"))
-            conn.commit()
 
     def _delete_uploaded_files(self, files: list) -> None:
         """
@@ -631,7 +632,26 @@ class ETLService:
                 response.customers_inserted = inserted
                 response.customers_skipped = skipped
             else:
-                df.to_sql("customers", engine, if_exists="append", index=False)
+
+                print("Pandas version:", pd.__version__)
+                print("SQLAlchemy version:", sqlalchemy.__version__)
+
+                print("Engine object:", repr(engine))
+                print("Engine type:", type(engine))
+                print("Engine module:", type(engine).__module__)
+
+                print(
+                    "Is SQLAlchemy Engine:",
+                    isinstance(engine, sqlalchemy.engine.Engine)
+                )
+
+                df.to_sql(
+                    name="customers",
+                    con=engine,
+                    if_exists="append",
+                    index=False
+                )
+
                 response.customers_inserted = len(df)
 
         # Load products
@@ -644,7 +664,8 @@ class ETLService:
                 response.products_inserted = inserted
                 response.products_skipped = skipped
             else:
-                df.to_sql("products", engine, if_exists="append", index=False)
+                with engine.begin() as conn:
+                    df.to_sql("products", conn, if_exists="append", index=False)
                 response.products_inserted = len(df)
 
         # Load orders
@@ -652,6 +673,15 @@ class ETLService:
         if os.path.exists(orders_file):
             self._add_log("info", "Loading orders.csv", "load")
             df = pd.read_csv(orders_file)
+
+            # Normalize order_date for PostgreSQL
+            if "order_date" in df.columns:
+                df["order_date"] = pd.to_datetime(
+                    df["order_date"],
+                    errors="raise",
+                    utc=True
+                )
+
             # Calculate total_amount if not present
             if (
                 "total_amount" not in df.columns
@@ -664,56 +694,49 @@ class ETLService:
                 response.orders_inserted = inserted
                 response.orders_skipped = skipped
             else:
-                df.to_sql("orders", engine, if_exists="append", index=False)
+                with engine.begin() as conn:
+                    df.to_sql("orders", conn, if_exists="append", index=False)
                 response.orders_inserted = len(df)
 
+
     def _insert_with_duplicate_check(
-        self, engine, df: pd.DataFrame, table_name: str, pk_column: str
+            self,
+            engine,
+            df: pd.DataFrame,
+            table_name: str,
+            pk_column: str
     ) -> tuple[int, int]:
-        """
-        Insert DataFrame into table with duplicate primary key checking.
+        """Insert only records whose primary keys do not already exist."""
 
-        Args:
-            engine: Database engine
-            df: DataFrame to insert
-            table_name: Target table name
-            pk_column: Primary key column name
+        if df.empty:
+            return 0, 0
 
-        Returns:
-            Tuple of (inserted_count, skipped_count)
-        """
-        inserted = 0
-        skipped = 0
-
-        # Get existing primary keys from database
-        with engine.connect() as conn:
-            result = conn.execute(text(f"SELECT {pk_column} FROM {table_name}"))
-            existing_keys = set(row[0] for row in result)
-
-        # Filter out rows with existing primary keys
-        df_to_insert = df[~df[pk_column].isin(existing_keys)]
-        df_to_skip = df[df[pk_column].isin(existing_keys)]
-
-        # Insert only new records
-        if len(df_to_insert) > 0:
-            df_to_insert.to_sql(
-                table_name,
-                engine,
-                if_exists="append",
-                index=False,
+        with engine.begin() as conn:
+            result = conn.execute(
+                text(f"SELECT {pk_column} FROM {table_name}")
             )
-            inserted = len(df_to_insert)
+            existing_keys = {row[0] for row in result}
 
-        skipped = len(df_to_skip)
+            df_to_insert = df[~df[pk_column].isin(existing_keys)]
+            skipped = len(df) - len(df_to_insert)
 
-        if skipped > 0:
+            if not df_to_insert.empty:
+                df_to_insert.to_sql(
+                    name=table_name,
+                    con=conn,
+                    if_exists="append",
+                    index=False
+                )
+
+        if skipped:
             self._add_log(
                 "info",
                 f"Skipped {skipped} duplicate records in {table_name}",
-                "load",
+                "load"
             )
 
-        return inserted, skipped
+        return len(df_to_insert), skipped
+
 
     def _load_custom_data(
         self, engine, files: list, response: ETLRunResponse, import_mode: str
@@ -821,7 +844,8 @@ class ETLService:
                     response.orders_inserted += inserted
                     response.orders_skipped += skipped
             else:
-                df.to_sql(table_name, engine, if_exists="append", index=False)
+                with engine.begin() as conn:
+                    df.to_sql(table_name, conn, if_exists="append", index=False)
                 if table_name == "customers":
                     response.customers_inserted += len(df)
                 elif table_name == "products":

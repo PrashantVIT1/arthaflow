@@ -1,8 +1,8 @@
 fastapi==0.109.0
 uvicorn[standard]
-sqlalchemy
+sqlalchemy>=2.0.0,<3.0.0
 alembic
-psycopg2-binary
+psycopg[binary]
 pydantic==2.5.3
 pydantic-settings
 python-dotenv
