@@ -2,7 +2,6 @@
 
 import os
 import time
-import sqlalchemy
 from datetime import datetime
 from typing import List
 
@@ -303,7 +302,6 @@ class ETLService:
                         response,
                         "replace",
                     )  # Use replace mode for sample
-
 
                     # Step 4: Commit after import
                     self._add_log(
@@ -633,24 +631,7 @@ class ETLService:
                 response.customers_skipped = skipped
             else:
 
-                print("Pandas version:", pd.__version__)
-                print("SQLAlchemy version:", sqlalchemy.__version__)
-
-                print("Engine object:", repr(engine))
-                print("Engine type:", type(engine))
-                print("Engine module:", type(engine).__module__)
-
-                print(
-                    "Is SQLAlchemy Engine:",
-                    isinstance(engine, sqlalchemy.engine.Engine)
-                )
-
-                df.to_sql(
-                    name="customers",
-                    con=engine,
-                    if_exists="append",
-                    index=False
-                )
+                df.to_sql(name="customers", con=engine, if_exists="append", index=False)
 
                 response.customers_inserted = len(df)
 
@@ -676,11 +657,7 @@ class ETLService:
 
             # Normalize order_date for PostgreSQL
             if "order_date" in df.columns:
-                df["order_date"] = pd.to_datetime(
-                    df["order_date"],
-                    errors="raise",
-                    utc=True
-                )
+                df["order_date"] = pd.to_datetime(df["order_date"], errors="raise", utc=True)
 
             # Calculate total_amount if not present
             if (
@@ -698,13 +675,8 @@ class ETLService:
                     df.to_sql("orders", conn, if_exists="append", index=False)
                 response.orders_inserted = len(df)
 
-
     def _insert_with_duplicate_check(
-            self,
-            engine,
-            df: pd.DataFrame,
-            table_name: str,
-            pk_column: str
+        self, engine, df: pd.DataFrame, table_name: str, pk_column: str
     ) -> tuple[int, int]:
         """Insert only records whose primary keys do not already exist."""
 
@@ -712,31 +684,19 @@ class ETLService:
             return 0, 0
 
         with engine.begin() as conn:
-            result = conn.execute(
-                text(f"SELECT {pk_column} FROM {table_name}")
-            )
+            result = conn.execute(text(f"SELECT {pk_column} FROM {table_name}"))
             existing_keys = {row[0] for row in result}
 
             df_to_insert = df[~df[pk_column].isin(existing_keys)]
             skipped = len(df) - len(df_to_insert)
 
             if not df_to_insert.empty:
-                df_to_insert.to_sql(
-                    name=table_name,
-                    con=conn,
-                    if_exists="append",
-                    index=False
-                )
+                df_to_insert.to_sql(name=table_name, con=conn, if_exists="append", index=False)
 
         if skipped:
-            self._add_log(
-                "info",
-                f"Skipped {skipped} duplicate records in {table_name}",
-                "load"
-            )
+            self._add_log("info", f"Skipped {skipped} duplicate records in {table_name}", "load")
 
         return len(df_to_insert), skipped
-
 
     def _load_custom_data(
         self, engine, files: list, response: ETLRunResponse, import_mode: str
